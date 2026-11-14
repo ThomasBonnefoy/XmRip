@@ -2,6 +2,21 @@
 
 App Android open-source qui remplace **Sony Sound Connect** pour contrôler le casque **WH-1000XM6**, en parlant directement le protocole **MDR v2** par socket RFCOMM Bluetooth. Aucune dépendance externe, UI 100% programmatique.
 
+## Aperçu
+
+<!-- TODO : ajouter des captures de l'app, thème clair et sombre (docs/images/accueil.png, son.png, appareils.png, reglages.png) -->
+
+```mermaid
+flowchart LR
+    subgraph Phone["Téléphone Android (app/)"]
+        UI["ui/<br/>quatre pages, tuile, widget"] --> HC["HeadsetController<br/>file de commandes et état"]
+        HC --> P["protocol/<br/>trames et session MDR"]
+        P --> BT["bt/<br/>liaison RFCOMM"]
+    end
+    BT <-->|"Bluetooth RFCOMM<br/>trames 0x3E / 0x3C + ACK"| H(("WH-1000XM6"))
+    R["reference/libmdr<br/>référence du protocole"] -.->|"port, octet par octet"| P
+```
+
 ## Fonctionnement
 
 - Connexion RFCOMM au service "Serial HPC" du casque (`createInsecureRfcommSocketToServiceRecord`), sur des appareils déjà appairés.
