@@ -1,0 +1,392 @@
+import AppKit
+import IOBluetooth
+import Observation
+import ServiceManagement
+import UserNotifications
+import XmRipKit
+
+/// État affiché par la fenêtre et par le menu, et actions sur le casque.
+@MainActor @Observable
+final class HeadsetModel: NSObject {
+    private(set) var state = HeadsetState()
+    private(set) var headset: KnownHeadset?
+    private(set) var headsets: [KnownHeadset] = []
+    /// Une session de contrôle est ouverte avec le casque.
+    private(set) var isLinked = false
+    private(set) var pending = 0
+    var message: String?
+
+    var keepsConnection: Bool { didSet { store(keepsConnection, "keepsConnection"); updateHold() } }
+    /// Action du Mac pour chaque geste ; un geste sans action n'y est pas.
+    var gestureActions: [HeadsetGesture: GestureAction] {
+        didSet {
+            for gesture in HeadsetGesture.allCases { defaults.set(gestureActions[gesture]?.stored, forKey: gesture.rawValue) }
+            updateHold()
+        }
+    }
+    private(set) var lastGesture: String?
+    private var macPlayback: Playback?
+    /// Lecture à afficher : celle du Mac ou celle du téléphone, selon qui joue.
+    var playback: Playback? { usesMac ? macPlayback : state.playback }
+    private var usesMac: Bool { Playback.usesMac(headset: state.playback, mac: macPlayback) }
+    var showsMenuBar: Bool { didSet { store(showsMenuBar, "showsMenuBar") } }
+    var warnsLowBattery: Bool { didSet { store(warnsLowBattery, "warnsLowBattery"); if warnsLowBattery { askForNotifications() } } }
+
+    let isDemo: Bool
+    /// La démo a ses propres préférences : elle ne touche pas à celles du vrai casque.
+    private let defaults: UserDefaults
+    let macAddress: String?
+
+    @ObservationIgnored private var client: HeadsetClient!
+    @ObservationIgnored private var target: Target
+    @ObservationIgnored private var lowBatteryWarned = false
+    @ObservationIgnored private var refreshTimer: Timer?
+    @ObservationIgnored private var holdTimer: Timer?
+    @ObservationIgnored private var holdFailures = 0
+    @ObservationIgnored private var nextHoldAttempt = Date.distantPast
+
+    /// Adresse du casque visé, lue par la file du client pendant que l'interface peut en changer.
+    private final class Target: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String?
+        var address: String? {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
+
+    init(demoColor: UInt8? = nil) {
+        let defaults = demoColor == nil ? UserDefaults.standard : UserDefaults(suiteName: "com.xmrip.mac.demo") ?? .standard
+        self.defaults = defaults
+        defaults.register(defaults: ["showsMenuBar": true])
+        keepsConnection = defaults.bool(forKey: "keepsConnection")
+        showsMenuBar = defaults.bool(forKey: "showsMenuBar")
+        warnsLowBattery = defaults.bool(forKey: "warnsLowBattery")
+        gestureActions = Dictionary(uniqueKeysWithValues: HeadsetGesture.allCases.compactMap { gesture in
+            defaults.string(forKey: gesture.rawValue).flatMap(GestureAction.init(stored:)).map { (gesture, $0) }
+        })
+        isDemo = demoColor != nil
+        macAddress = isDemo ? "AA:BB:CC:DD:EE:01" : HeadsetFinder.macAddress
+        let target = Target()
+        self.target = target
+        super.init()
+
+        client = HeadsetClient { userInitiated in
+            if let demoColor { return FakeHeadset(color: demoColor) }
+            guard let address = target.address else { throw MdrError.unavailable("Aucun casque Sony appairé à ce Mac.") }
+            return try RfcommTransport.open(address: address, userInitiated: userInitiated)
+        }
+        client.onState = { [weak self] new in
+            MainActor.assumeIsolated { if let self, self.pending == 0 { self.apply(new) } }
+        }
+        client.onLink = { [weak self] linked in MainActor.assumeIsolated { self?.isLinked = linked } }
+
+        client.onGesture = { [weak self] gesture in MainActor.assumeIsolated { self?.handle(gesture) } }
+
+        findHeadset()
+        updateHold()
+        if isDemo {
+            refreshAll(userInitiated: false)
+            return
+        }
+        IOBluetoothDevice.register(forConnectNotifications: self, selector: #selector(deviceConnected(_:device:)))
+        if let device = IOBluetoothDevice(addressString: target.address ?? "") { watchDisconnection(of: device) }
+        if isConnected { refreshAll(userInitiated: false) }
+        refreshTimer = .scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshInBackground() }
+        }
+        holdTimer = .scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reopenIfHeld() }
+        }
+    }
+
+    var isConnected: Bool { headset?.isConnected ?? false }
+    var name: String { state.model ?? headset?.name ?? "Casque" }
+    var look: HeadsetLook { HeadsetLook(color: state.color ?? defaults.object(forKey: "color") as? Int) }
+
+    // MARK: Casque visé
+
+    private func findHeadset() {
+        if isDemo {
+            headset = KnownHeadset(address: "AA:BB:CC:DD:EE:FF", name: "WH-1000XM6", isConnected: true)
+            headsets = [headset!]
+            return
+        }
+        headsets = HeadsetFinder.paired()
+        headset = HeadsetFinder.best(preferred: defaults.string(forKey: "headset"))
+        target.address = headset?.address
+    }
+
+    func choose(_ address: String) {
+        guard address != headset?.address else { return }
+        defaults.set(address, forKey: "headset")
+        defaults.removeObject(forKey: "color")
+        Task {
+            await client.reset()
+            state = HeadsetState()
+            findHeadset()
+            if isConnected { refreshAll(userInitiated: false) }
+        }
+    }
+
+    @objc nonisolated private func deviceConnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        MainActor.assumeIsolated {
+            findHeadset()
+            guard let headset, headset.isConnected, device.addressString.map(Self.normalized) == headset.address else { return }
+            watchDisconnection(of: device)
+            // Le service de contrôle n'est pas prêt dès la connexion audio.
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                if self.isConnected { self.refreshAll(userInitiated: false) }
+            }
+        }
+    }
+
+    @objc nonisolated private func deviceDisconnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        notification.unregister()
+        MainActor.assumeIsolated { findHeadset() }
+    }
+
+    private func watchDisconnection(of device: IOBluetoothDevice) {
+        guard device.isConnected() else { return }
+        device.register(forDisconnectNotification: self, selector: #selector(deviceDisconnected(_:device:)))
+    }
+
+    private static func normalized(_ address: String) -> String {
+        address.replacingOccurrences(of: "-", with: ":").uppercased()
+    }
+
+    // MARK: Liaison gardée ouverte
+
+    /// Les gestes n'arrivent que si la session reste ouverte.
+    var holdsConnection: Bool { keepsConnection || !gestureActions.isEmpty }
+
+    private func updateHold() {
+        client.setKeepsConnection(holdsConnection || isDemo)
+        client.setWantsGestures(!gestureActions.isEmpty)
+        (holdFailures, nextHoldAttempt) = (0, .distantPast)
+        reopenIfHeld()
+    }
+
+    /// Reprend la liaison perdue, de moins en moins souvent si un autre client la tient (15 s, 30 s, … 4 min).
+    private func reopenIfHeld() {
+        guard holdsConnection, !isDemo, isConnected, !isLinked, pending == 0, Date() >= nextHoldAttempt else { return }
+        Task {
+            do {
+                try await client.perform(userInitiated: false) { _ in }
+                holdFailures = 0
+            } catch {
+                nextHoldAttempt = Date(timeIntervalSinceNow: 15 * pow(2, Double(min(holdFailures, 4))))
+                holdFailures += 1
+            }
+        }
+    }
+
+    private func handle(_ gesture: HeadsetGesture) {
+        guard let action = gestureActions[gesture] else { return }
+        lastGesture = "\(gesture.title) à \(Date().formatted(date: .omitted, time: .standard)) : \(action.title.lowercased())"
+        switch action {
+        case .playPause: togglePlayback()
+        case .next: skip(.next)
+        case .previous: skip(.previous)
+        case .open(let url):
+            NSWorkspace.shared.openApplication(at: url, configuration: .init()) { _, error in
+                guard let error else { return }
+                Task { @MainActor in self.message = "Ouverture impossible : \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    // MARK: Lectures
+
+    func refreshAll(userInitiated: Bool = true) {
+        run(userInitiated: userInitiated) {
+            try $0.refreshStatus()
+            try $0.readPlayback()
+            try $0.readEq()
+            try $0.readSettings()
+        }
+    }
+
+    func readDevices() { run { try $0.readDevices() } }
+
+    /// Batterie de la barre des menus : on ouvre une session le temps de la lire, puis on rend le casque au téléphone.
+    private func refreshInBackground() {
+        findHeadset()
+        guard isConnected, !isLinked, pending == 0 else { return }
+        Task {
+            if let new = try? await client.perform(userInitiated: false, { try $0.refreshStatus() }) { apply(new) }
+            if !holdsConnection && pending == 0 { await client.release() }
+        }
+    }
+
+    /// Rend le casque avant de quitter, sinon il garde le canal occupé.
+    func shutDown() async { await client.release() }
+
+    func releaseHeadset() { Task { await client.release() } }
+
+    // MARK: Écritures : l'interface montre tout de suite l'état voulu, puis celui que le casque confirme.
+
+    func setNoise(_ mode: NoiseMode, level: Int? = nil, auto: Bool? = nil) {
+        let level = level ?? ambientLevel, auto = auto ?? state.noise?.auto ?? false
+        if mode == .ambient { defaults.set(level, forKey: "ambientLevel") }
+        run({ $0.noise = NoiseState(mode: mode, level: mode == .ambient ? level : 0, auto: mode == .ambient && auto) }) {
+            try $0.setNoise(mode, level: level, auto: auto)
+        }
+    }
+
+    /// Hors du mode ambiant le casque annonce 0 : on garde le dernier niveau choisi.
+    var ambientLevel: Int {
+        if let noise = state.noise, noise.mode == .ambient, noise.level > 0 { return noise.level }
+        return defaults.object(forKey: "ambientLevel") as? Int ?? 10
+    }
+
+    func setVolume(_ volume: Int) {
+        if volume > 0 { defaults.set(volume, forKey: "volumeBeforeMute") }
+        run({ $0.volume = volume }) { try $0.setVolume(volume) }
+    }
+
+    func togglePlayback() {
+        Task {
+            await refreshMacPlayback()
+            let play = !(playback?.isPlaying ?? false)
+            if usesMac {
+                macPlayback?.isPlaying = play
+                await sendToMac(play ? .play : .pause)
+            } else {
+                await perform(userInitiated: true, repeatable: true, { $0.playback?.isPlaying = play }) { try $0.playback(play ? .play : .pause) }
+            }
+        }
+    }
+
+    /// Jamais rejoué après une coupure : la piste sauterait deux fois.
+    func skip(_ command: PlaybackCommand) {
+        Task {
+            await refreshMacPlayback()
+            if usesMac { await sendToMac(command) } else { await perform(userInitiated: true, repeatable: false, nil) { try $0.playback(command) } }
+        }
+    }
+
+    func refreshMacPlayback() async {
+        guard !isDemo else { return }
+        let new = await MacPlayer.current()
+        if macPlayback != new { macPlayback = new }
+    }
+
+    private func sendToMac(_ command: PlaybackCommand) async {
+        guard await MacPlayer.send(command) else {
+            // macOS refuse : on repasse par le casque, comme pour le téléphone.
+            return await perform(userInitiated: true, repeatable: false, nil) { try $0.playback(command) }
+        }
+        try? await Task.sleep(for: .seconds(0.7)) // le temps que le lecteur change d'état ou de morceau
+        await refreshMacPlayback()
+    }
+
+    func toggleMute() {
+        guard let volume = state.volume else { return }
+        if volume > 0 {
+            defaults.set(volume, forKey: "volumeBeforeMute")
+            run({ $0.volume = 0 }) { try $0.setVolume(0) }
+        } else {
+            setVolume(defaults.object(forKey: "volumeBeforeMute") as? Int ?? 8)
+        }
+    }
+
+    func setPreset(_ preset: EqPreset) { run({ $0.eq?.preset = preset }) { try $0.setPreset(preset) } }
+    func setBands(_ bands: [Int]) { run({ $0.eq = EqState(preset: .custom, bands: bands) }) { try $0.setBands(bands) } }
+
+    func setListening(_ mode: ListeningMode, room: BgmRoom? = nil) {
+        let room = room ?? state.settings.bgmRoom ?? .small
+        run({ $0.settings.bgm = mode == .bgm; $0.settings.cinema = mode == .cinema; $0.settings.bgmRoom = room }) {
+            try $0.setListening(mode, room: room)
+        }
+    }
+
+    /// Réglage simple : même valeur pour l'affichage immédiat et pour l'écriture.
+    func set<T>(_ path: WritableKeyPath<HeadsetSettings, T?>, _ value: T, _ write: @escaping (MdrSession, T) throws -> Void) {
+        run({ $0.settings[keyPath: path] = value }) { try write($0, value) }
+    }
+
+    func setPairingMode(_ on: Bool) { run({ $0.pairingMode = on }) { try $0.setPairingMode(on) } }
+
+    func powerOff() {
+        Task {
+            await perform(userInitiated: true, repeatable: false, nil) { try $0.powerOff() }
+            await client.release()
+        }
+    }
+
+    func deviceAction(repeatable: Bool = true, _ action: @escaping (MdrSession) throws -> Void) {
+        run(repeatable: repeatable) {
+            try action($0)
+            try $0.readDevices()
+        }
+    }
+
+    private func run(userInitiated: Bool = true, repeatable: Bool = true, _ expected: ((inout HeadsetState) -> Void)? = nil,
+                     _ action: @escaping (MdrSession) throws -> Void) {
+        Task { await perform(userInitiated: userInitiated, repeatable: repeatable, expected, action) }
+    }
+
+    private func perform(userInitiated: Bool, repeatable: Bool, _ expected: ((inout HeadsetState) -> Void)?,
+                         _ action: @escaping (MdrSession) throws -> Void) async {
+        let before = state
+        expected?(&state)
+        pending += 1
+        do {
+            let new = try await client.perform(userInitiated: userInitiated, repeatable: repeatable, action)
+            pending -= 1
+            if pending == 0 { apply(new) }
+            message = nil
+        } catch {
+            pending -= 1
+            if pending == 0 { state = before }
+            findHeadset()
+            if userInitiated { message = error.localizedDescription }
+        }
+    }
+
+    private func apply(_ new: HeadsetState) {
+        if state != new { state = new }
+        if let color = new.color { defaults.set(color, forKey: "color") }
+        if !isConnected { findHeadset() }
+        warnIfLow()
+    }
+
+    // MARK: Mac
+
+    var launchesAtLogin: Bool {
+        get { SMAppService.mainApp.status == .enabled }
+        set {
+            do {
+                if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            } catch {
+                message = "Ouverture automatique impossible : \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func store(_ value: Bool, _ key: String) { defaults.set(value, forKey: key) }
+
+    private func askForNotifications() {
+        Task {
+            let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+            if !granted {
+                warnsLowBattery = false
+                message = "Autorise les notifications de XmRip dans les Réglages du Mac."
+            }
+        }
+    }
+
+    /// Une alerte sous 20 %, puis plus rien avant d'être repassé au-dessus de 25 % ou en charge.
+    private func warnIfLow() {
+        guard let battery = state.battery else { return }
+        if battery.level > 25 || battery.charging == .charging { lowBatteryWarned = false }
+        guard warnsLowBattery, !lowBatteryWarned, battery.level <= 20, battery.charging == .no else { return }
+        lowBatteryWarned = true
+        let content = UNMutableNotificationContent()
+        content.title = "\(name) : \(battery.level) %"
+        content.body = "Pense à recharger le casque."
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "low-battery", content: content, trigger: nil))
+    }
+}
