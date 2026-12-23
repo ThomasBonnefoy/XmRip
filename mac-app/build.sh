@@ -16,13 +16,16 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/XmRip" "$app/Contents/MacOS/XmRip"
 cp "$dir/Resources/Info.plist" "$app/Contents/Info.plist"
+# Numéro neuf à chaque fois : macOS ne relit la liste des boutons du Centre de contrôle que si la version change.
+version=$(date +%Y%m%d.%H%M%S)
+plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 # Photos du casque, partagées avec l'app Android.
 cp "$root"/app/src/main/res/drawable-nodpi/headphones_*.webp "$app/Contents/Resources/"
 icons="$dir/.build/AppIcon.iconset"
 swift "$dir/make_icon.swift" "$icons"
 iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
 identity=$(security find-identity -v -p codesigning | awk '/Apple Development/ { print $2; exit }')
-"$dir/Controls/build.sh" "$app" "${identity:--}"
+"$dir/Controls/build.sh" "$app" "${identity:--}" "$version"
 codesign --force --sign "${identity:--}" "$app"
 echo "App : $app"
 
@@ -32,6 +35,8 @@ for option in "$@"; do
             # Déplacée, pas copiée : avec deux apps de même identité, macOS perd les boutons du Centre de contrôle.
             rm -rf /Applications/XmRip.app
             mv "$app" /Applications/
+            # macOS garde l'ancien module en marche ; il le relance à jour dès qu'il en a besoin.
+            pkill -x XmRipControls || true
             app=/Applications/XmRip.app
             # Sans cela, ils ne reviennent qu'au lancement suivant de l'app.
             /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R -trusted "$app"

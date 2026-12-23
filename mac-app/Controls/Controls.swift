@@ -22,28 +22,34 @@ struct SnapshotProvider: ControlValueProvider {
 private extension ControlSnapshot {
     /// Pourquoi l'état du casque n'est pas connu, ou nil si tout va bien.
     var problem: String? { !isRunning ? "XmRip fermée" : !isConnected ? "Non connecté" : nil }
+
+    /// Icône de batterie remplie au quart le plus proche.
+    var batterySymbol: String {
+        guard problem == nil, let battery else { return "headphones.slash" }
+        return "battery.\(min(max((battery + 12) / 25, 0), 4) * 25)percent"
+    }
+
+    /// Mode de bruit en cours, et son symbole.
+    var noiseLook: (title: String, symbol: String) {
+        if let problem { return (problem, "headphones.slash") }
+        switch noise {
+        case "cancelling": return ("Réduction", "waveform.slash")
+        case "ambient": return ("Ambiant", "ear")
+        case "off": return ("Désactivé", "circle.slash")
+        default: return ("Pas encore lu", "headphones")
+        }
+    }
 }
 
 struct NoiseControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: ControlKind.noise.rawValue, provider: SnapshotProvider()) { snapshot in
             ControlWidgetButton(action: NextNoiseIntent()) {
-                let (title, symbol) = Self.look(snapshot)
-                Label { Text("Bruit"); Text(title) } icon: { Image(systemName: symbol) }
+                Label { Text("Bruit"); Text(snapshot.noiseLook.title) } icon: { Image(systemName: snapshot.noiseLook.symbol) }
             }
         }
         .displayName("Bruit du casque")
         .description("Passe de la réduction de bruit au son ambiant, puis à désactivé.")
-    }
-
-    private static func look(_ snapshot: ControlSnapshot) -> (String, String) {
-        if let problem = snapshot.problem { return (problem, "headphones.slash") }
-        switch snapshot.noise {
-        case "cancelling": return ("Réduction", "waveform.slash")
-        case "ambient": return ("Ambiant", "ear")
-        case "off": return ("Désactivé", "circle.slash")
-        default: return ("Pas encore lu", "headphones")
-        }
     }
 }
 
@@ -63,7 +69,7 @@ struct BatteryControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: ControlKind.battery.rawValue, provider: SnapshotProvider()) { snapshot in
             ControlWidgetButton(action: OpenXmRipIntent()) {
-                Label { Text("Casque"); Text(snapshot.problem ?? snapshot.battery.map { "\($0) %" } ?? "Pas encore lu") } icon: { Image(systemName: "headphones") }
+                Label { Text("XM6"); Text(snapshot.problem ?? snapshot.battery.map { "\($0) %" } ?? "Pas encore lu") } icon: { Image(systemName: snapshot.batterySymbol) }
             }
         }
         .displayName("Batterie du casque")

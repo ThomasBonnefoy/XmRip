@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compile les boutons du Centre de contrôle dans <app>/Contents/PlugIns. Appelé par ../build.sh.
-#   build.sh <app> <identité de signature>
+#   build.sh <app> <identité de signature> <numéro de version>
 # SwiftPM ne sait pas faire d'extension : on refait ici ce que fait Xcode, y compris la description des actions
 # (Metadata.appintents), sans laquelle macOS n'exécute pas les boutons.
 set -e
@@ -28,4 +28,5 @@ xcrun appintentsmetadataprocessor --output "$appex/Contents/Resources" --module-
     --source-file-list "$work/sources.txt" --swift-const-vals-list "$work/constvalues.txt" --force --quiet-warnings
 
 cp "$dir/Info.plist" "$appex/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$3" "$appex/Contents/Info.plist"
 codesign --force --sign "$2" --entitlements "$dir/Controls.entitlements" "$appex"
