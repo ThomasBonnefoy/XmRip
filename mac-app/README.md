@@ -1,6 +1,6 @@
 # XmRip pour Mac
 
-App native (SwiftUI, macOS 14 et plus) pour régler un casque Sony WH-1000XM6 sans l'app Sony : fenêtre à quatre pages et panneau dans la barre des menus. Aucune dépendance ; ni Java ni Gradle, contrairement au banc de test (`tools/mac-app`).
+App native (SwiftUI, macOS 14 et plus) pour régler un casque Sony WH-1000XM6 sans l'app Sony : fenêtre à quatre pages, fenêtre Réglages (⌘,) et panneau dans la barre des menus. L'interface suit l'apparence et la couleur d'accentuation du Mac. Aucune dépendance ; ni Java ni Gradle, contrairement au banc de test (`tools/mac-app`).
 
 ```
 ./build.sh --open       # compile dist/XmRip.app et la lance (il faut Xcode)
@@ -26,7 +26,7 @@ Le casque n'accepte qu'un client de contrôle à la fois. L'app garde la liaison
 | Dossier | Contenu |
 |---|---|
 | `Sources/XmRipKit` | Protocole porté de `MdrSession.kt` (`MdrFramer`, `MdrSession`), file de commandes (`HeadsetClient`), liaison IOBluetooth (`RfcommTransport`), faux casque (`FakeHeadset`) |
-| `Sources/XmRip` | Interface : `HeadsetModel` (état et actions), pages, panneau de la barre des menus |
+| `Sources/XmRip` | Interface : `HeadsetModel` (état et actions), pages du casque, réglages de l'app (`SettingsWindow`), panneau de la barre des menus |
 | `Controls` | Boutons du Centre de contrôle : module isolé par macOS, compilé par `Controls/build.sh`. Il lit l'état écrit par l'app dans `~/Library/Application Support/XmRip` et lui envoie ses ordres par notification (`ControlLink.swift`) |
 
 Les photos du casque viennent de `app/src/main/res/drawable-nodpi` : ce sont des photos produit Sony, à remplacer avant toute diffusion.

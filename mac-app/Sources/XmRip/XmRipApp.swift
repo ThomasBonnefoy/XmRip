@@ -25,17 +25,19 @@ struct XmRipApp: App {
     var body: some Scene {
         @Bindable var model = delegate.model
         Window("XmRip", id: "main") {
-            MainWindow().environment(model).tint(.brand)
+            MainWindow().environment(model)
         }
-        .defaultSize(width: 780, height: 620)
+        .defaultSize(width: 860, height: 700)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Casque") { HeadsetCommands(model: model) }
         }
 
+        Settings { SettingsWindow().environment(model) }
+
         MenuBarExtra(isInserted: $model.showsMenuBar) {
-            MenuPanel().environment(model).tint(.brand)
+            MenuPanel().environment(model)
         } label: {
             Image(systemName: "headphones")
             if model.isConnected, let battery = model.state.battery { Text("\(battery.level) %") }

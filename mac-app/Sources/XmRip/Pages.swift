@@ -7,22 +7,14 @@ struct HomePage: View {
     var body: some View {
         Form {
             Section {
-                HStack(spacing: 26) {
-                    BatteryRing(look: model.look, battery: model.state.battery, noise: model.state.noise?.mode)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(model.name).font(.title3).foregroundStyle(.secondary)
-                        Text(model.state.battery.map { "\($0.level) %" } ?? "–")
-                            .font(.system(size: 46, weight: .semibold, design: .rounded)).monospacedDigit()
-                            .contentTransition(.numericText())
-                        if let battery = model.state.battery { Label(battery.caption, systemImage: battery.symbol).foregroundStyle(.secondary) }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, 6)
-            }
-            Section("Contrôle du bruit") {
                 NoisePicker().padding(.vertical, 4)
                 AmbientControls()
+            } header: {
+                // Dans l'en-tête, le casque s'affiche sans cadre et défile avec la page.
+                VStack(alignment: .leading, spacing: 18) {
+                    HeadsetHeader()
+                    Text("Contrôle du bruit")
+                }
             }
             Section("Lecture") {
                 PlaybackControls()
@@ -38,6 +30,30 @@ struct HomePage: View {
     }
 }
 
+/// Le casque, son nom et sa batterie, centrés en haut de la page.
+private struct HeadsetHeader: View {
+    @Environment(HeadsetModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(spacing: 2) {
+            HeadsetPhoto(look: model.look).frame(height: 158)
+                .background {
+                    // Le casque noir se perdrait sur le fond du mode sombre.
+                    if colorScheme == .dark {
+                        RadialGradient(colors: [.white.opacity(0.2), .clear], center: .center, startRadius: 0, endRadius: 110)
+                            .frame(width: 220, height: 220)
+                    }
+                }
+                .padding(.bottom, 10)
+                .accessibilityHidden(true)
+            Text(model.name).font(.title2).fontWeight(.semibold).foregroundStyle(.primary)
+            if let battery = model.state.battery { BatteryLabel(battery: battery, showsCaption: true).font(.body).fontWeight(.regular) }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
 struct SoundPage: View {
     @Environment(HeadsetModel.self) private var model
 
@@ -50,19 +66,18 @@ struct SoundPage: View {
         Form {
             Section("Égaliseur") {
                 SettingPicker("Préréglage", Self.presets, model.state.eq?.preset) { model.setPreset($0) }
-                    .pickerStyle(.segmented).labelsHidden()
                 Equalizer()
             }
             Section {
                 SettingPicker("Mode d'écoute", [("Standard", ListeningMode.standard), ("Musique de fond", .bgm), ("Cinéma", .cinema)],
                               settings.listeningMode) { model.setListening($0) }
-                    .pickerStyle(.segmented)
                 if settings.listeningMode == .bgm {
                     SettingPicker("Pièce", [("Chambre", BgmRoom.small), ("Salon", .middle), ("Café", .large)], settings.bgmRoom) {
                         model.setListening(.bgm, room: $0)
                     }
-                    .pickerStyle(.segmented)
                 }
+            } header: {
+                Text("Écoute")
             } footer: {
                 Text(listeningHint).frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.secondary)
             }
@@ -98,7 +113,16 @@ private struct Equalizer: View {
         let editable = eq?.preset == .custom
         let bands = draft ?? (eq?.bands.count == Mdr.eqBandCount ? eq!.bands : [Int](repeating: 0, count: Mdr.eqBandCount))
         VStack(spacing: 12) {
-            HStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 6) {
+                VStack(alignment: .leading) {
+                    Text("\(Mdr.eqGainRange.upperBound, format: .number.sign(strategy: .always())) dB")
+                    Spacer()
+                    Text("0")
+                    Spacer()
+                    Text("\(Mdr.eqGainRange.lowerBound, format: .number) dB")
+                }
+                .font(.caption).foregroundStyle(.secondary).frame(height: BandFader.height).padding(.top, BandFader.valueHeight)
+                .accessibilityHidden(true)
                 ForEach(0..<Mdr.eqBandCount, id: \.self) { i in
                     BandFader(name: Self.names[i], gain: bands[i], active: editable) { gain, done in
                         var new = bands
@@ -108,6 +132,8 @@ private struct Equalizer: View {
                     }
                 }
             }
+            .compositingGroup() // sinon chaque curseur devient transparent et laisse voir sa piste
+            .opacity(editable ? 1 : 0.55)
             HStack {
                 Text(editable ? "Fais glisser une bande pour changer ta courbe." : "Choisis « Perso » pour modifier la courbe.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -127,7 +153,10 @@ private struct BandFader: View {
     /// Gain voulu, et vrai quand le geste est fini.
     let change: (Int, Bool) -> Void
 
-    private let height: CGFloat = 150
+    static let height: CGFloat = 140
+    /// Place prise par la valeur au-dessus du curseur.
+    static let valueHeight: CGFloat = 20
+    private let height = Self.height
     private let knob: CGFloat = 16
 
     private func y(_ gain: Int) -> CGFloat {
@@ -142,23 +171,23 @@ private struct BandFader: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            Text(gain == 0 ? "0" : String(format: "%+d", gain)).font(.caption).monospacedDigit()
-                .foregroundStyle(gain == 0 ? .secondary : .primary)
+        VStack(spacing: 0) {
+            Text(gain, format: .number.sign(strategy: .always(includingZero: false))).font(.caption).monospacedDigit()
+                .foregroundStyle(gain == 0 ? .secondary : .primary).frame(height: Self.valueHeight, alignment: .top)
             GeometryReader { geometry in
                 let x = geometry.size.width / 2
+                Rectangle().fill(.separator).frame(height: 1).position(x: x, y: height / 2)
                 Capsule().fill(.quaternary).frame(width: 4, height: height).position(x: x, y: height / 2)
-                Capsule().fill(active ? Color.brand : .secondary)
-                    .frame(width: 4, height: abs(y(gain) - y(0))).position(x: x, y: (y(gain) + y(0)) / 2)
-                Circle().fill(active ? AnyShapeStyle(Color.brand.gradient) : AnyShapeStyle(Color.secondary))
-                    .frame(width: knob, height: knob).shadow(color: .black.opacity(0.2), radius: 1.5, y: 1).position(x: x, y: y(gain))
+                Capsule().fill(.tint).frame(width: 4, height: abs(y(gain) - y(0))).position(x: x, y: (y(gain) + y(0)) / 2)
+                Capsule().fill(.white).strokeBorder(.black.opacity(0.1), lineWidth: 0.5).frame(width: 24, height: knob).shadow(color: .black.opacity(0.3), radius: 1.5, y: 0.5)
+                    .position(x: x, y: y(gain))
             }
             .frame(height: height)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { change(gain(at: $0.location.y), false) }
                 .onEnded { change(gain(at: $0.location.y), true) }, including: active ? .all : .none)
-            Text(name).font(.caption2).foregroundStyle(.secondary)
+            Text(name).font(.caption).foregroundStyle(.secondary).padding(.top, 6)
         }
         .frame(maxWidth: .infinity)
         .animation(.easeOut(duration: 0.15), value: gain)
@@ -214,7 +243,7 @@ struct DevicesPage: View {
         let isThisMac = device.address == model.macAddress
         return HStack(spacing: 12) {
             Image(systemName: isThisMac ? "laptopcomputer" : "dot.radiowaves.left.and.right")
-                .foregroundStyle(device.isConnected ? Color.brand : .secondary).frame(width: 24)
+                .font(.title3).foregroundStyle(device.isConnected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)).frame(width: 26)
             VStack(alignment: .leading, spacing: 1) {
                 Text(device.name.isEmpty ? "Sans nom" : device.name)
                 Text([device.isPlaying ? "En lecture" : device.isConnected ? "Connecté" : "Non connecté", isThisMac ? "ce Mac" : nil]
@@ -238,74 +267,50 @@ struct DevicesPage: View {
     }
 }
 
-struct SettingsPage: View {
+/// Réglages du casque lui-même. Ceux de l'app sont dans la fenêtre Réglages.
+struct ControlsPage: View {
     @Environment(HeadsetModel.self) private var model
     @State private var confirmsPowerOff = false
 
     var body: some View {
-        @Bindable var model = model
         let settings = model.state.settings
         Form {
-            if model.isConnected && model.state.battery != nil {
-                Section("Conversation et port") {
-                    SettingToggle("Speak-to-Chat", "La musique se met en pause quand tu parles", settings.speakToChat) {
-                        model.set(\.speakToChat, $0) { try $0.setSpeakToChat($1) }
-                    }
-                    SettingPicker("Reprise de la musique", [("Rapide", ChatTimeout.short), ("Standard", .standard), ("Lente", .long), ("Jamais", .never)], settings.chatTimeout) {
-                        model.set(\.chatTimeout, $0) { try $0.setChatTimeout($1) }
-                    }
-                    SettingToggle("Pause au retrait", "La lecture reprend quand tu remets le casque", settings.pauseWhenRemoved) {
-                        model.set(\.pauseWhenRemoved, $0) { try $0.setPauseWhenRemoved($1) }
-                    }
+            Section("Conversation et port") {
+                SettingToggle("Speak-to-Chat", "La musique se met en pause quand tu parles", settings.speakToChat) {
+                    model.set(\.speakToChat, $0) { try $0.setSpeakToChat($1) }
                 }
-                Section("Bouton et annonces") {
-                    SettingPicker("Bouton de bruit", [("Réduction, ambiant, désactivé", NoiseButton.all), ("Réduction et ambiant", .cancellingAmbient),
-                                                      ("Réduction et désactivé", .cancellingOff), ("Ambiant et désactivé", .ambientOff)], settings.noiseButton) {
-                        model.set(\.noiseButton, $0) { try $0.setNoiseButton($1) }
-                    }
-                    SettingToggle("Annonces vocales", "Connexion, batterie, changement de mode", settings.voiceGuidance) {
-                        model.set(\.voiceGuidance, $0) { try $0.setVoiceGuidance($1) }
-                    }
-                    SettingPicker("Volume des annonces", [("−2", -2), ("−1", -1), ("0", 0), ("+1", 1), ("+2", 2)], settings.voiceVolume) {
-                        model.set(\.voiceVolume, $0) { try $0.setVoiceVolume($1) }
-                    }
-                    .pickerStyle(.segmented)
+                SettingPicker("Reprise de la musique", [("Rapide", ChatTimeout.short), ("Standard", .standard), ("Lente", .long), ("Jamais", .never)], settings.chatTimeout) {
+                    model.set(\.chatTimeout, $0) { try $0.setChatTimeout($1) }
                 }
-                GestureSection()
-                Section("Alimentation") {
-                    SettingPicker("Extinction automatique", [("Au retrait du casque", AutoPowerOff.whenRemoved), ("Jamais", .never)], settings.autoPowerOff) {
-                        model.set(\.autoPowerOff, $0) { try $0.setAutoPowerOff($1) }
-                    }
-                    Button("Éteindre le casque…", role: .destructive) { confirmsPowerOff = true }
+                SettingToggle("Pause au retrait", "La lecture reprend quand tu remets le casque", settings.pauseWhenRemoved) {
+                    model.set(\.pauseWhenRemoved, $0) { try $0.setPauseWhenRemoved($1) }
                 }
             }
             Section {
-                Toggle("Ouvrir au démarrage du Mac", isOn: $model.launchesAtLogin)
-                Toggle("Afficher dans la barre des menus", isOn: $model.showsMenuBar)
-                Toggle("Prévenir quand la batterie est faible", isOn: $model.warnsLowBattery)
-                Toggle(isOn: model.gestureActions.isEmpty ? $model.keepsConnection : .constant(true)) {
-                    Text("Garder le contrôle du casque")
-                    Text("État en direct, mais l'app du téléphone ne peut plus le piloter. Sinon XmRip le rend après une minute.")
+                SettingPicker("Modes parcourus", [("Réduction, ambiant, désactivé", NoiseButton.all), ("Réduction et ambiant", .cancellingAmbient),
+                                                  ("Réduction et désactivé", .cancellingOff), ("Ambiant et désactivé", .ambientOff)], settings.noiseButton) {
+                    model.set(\.noiseButton, $0) { try $0.setNoiseButton($1) }
                 }
-                .disabled(!model.gestureActions.isEmpty)
-                if model.headsets.count > 1 {
-                    Picker("Casque", selection: Binding(get: { model.headset?.address ?? "" }, set: { model.choose($0) })) {
-                        ForEach(model.headsets) { Text($0.name).tag($0.address) }
-                    }
-                }
+                GestureRows()
             } header: {
-                Text("XmRip sur ce Mac")
+                Text("Bouton de bruit")
+            } footer: {
+                Text("Un double ou triple appui agit sur le Mac. Il garde la liaison ouverte : l'app du téléphone ne peut plus piloter le casque.")
+                    .frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.secondary)
             }
-            Section("À propos") {
-                LabeledContent("Casque", value: model.name)
-                LabeledContent("Firmware", value: model.state.firmware ?? "–")
-                LabeledContent("XmRip", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–")
-                LabeledContent("Liaison") {
-                    HStack {
-                        Text(model.isLinked ? "Ouverte" : "Rendue au téléphone")
-                        if model.isLinked { Button("Rendre maintenant") { model.releaseHeadset() } }
-                    }
+            Section {
+                SettingToggle("Annonces vocales", "Connexion, batterie, changement de mode", settings.voiceGuidance) {
+                    model.set(\.voiceGuidance, $0) { try $0.setVoiceGuidance($1) }
                 }
+                SettingPicker("Volume des annonces", [("−2", -2), ("−1", -1), ("0", 0), ("+1", 1), ("+2", 2)], settings.voiceVolume) {
+                    model.set(\.voiceVolume, $0) { try $0.setVoiceVolume($1) }
+                }
+            }
+            Section("Alimentation") {
+                SettingPicker("Extinction automatique", [("Au retrait du casque", AutoPowerOff.whenRemoved), ("Jamais", .never)], settings.autoPowerOff) {
+                    model.set(\.autoPowerOff, $0) { try $0.setAutoPowerOff($1) }
+                }
+                Button("Éteindre le casque…", role: .destructive) { confirmsPowerOff = true }
             }
         }
         .formStyle(.grouped)

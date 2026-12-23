@@ -1,0 +1,47 @@
+import SwiftUI
+import XmRipKit
+
+/// Fenêtre Réglages (⌘,) : ce qui concerne l'app et ce Mac, disponible même sans casque.
+struct SettingsWindow: View {
+    @Environment(HeadsetModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section("Général") {
+                Toggle("Ouvrir au démarrage du Mac", isOn: $model.launchesAtLogin)
+                Toggle("Afficher dans la barre des menus", isOn: $model.showsMenuBar)
+                Toggle("Prévenir quand la batterie est faible", isOn: $model.warnsLowBattery)
+            }
+            Section("Liaison avec le casque") {
+                Toggle(isOn: model.gestureActions.isEmpty ? $model.keepsConnection : .constant(true)) {
+                    Text("Garder le contrôle du casque")
+                    Text(model.gestureActions.isEmpty
+                         ? "L'app du téléphone ne peut plus le piloter. Sinon XmRip le rend après une minute."
+                         : "Obligatoire tant qu'un double ou triple appui a une action.")
+                }
+                .disabled(!model.gestureActions.isEmpty)
+                LabeledContent("Liaison") {
+                    HStack {
+                        Text(model.isLinked ? "Ouverte" : "Rendue au téléphone")
+                        if model.isLinked { Button("Rendre maintenant") { model.releaseHeadset() } }
+                    }
+                }
+            }
+            Section("Casque") {
+                if model.headsets.count > 1 {
+                    Picker("Modèle", selection: Binding(get: { model.headset?.address ?? "" }, set: { model.choose($0) })) {
+                        ForEach(model.headsets) { Text($0.name).tag($0.address) }
+                    }
+                } else {
+                    LabeledContent("Modèle", value: model.headset == nil ? "–" : model.name)
+                }
+                LabeledContent("Firmware", value: model.state.firmware ?? "–")
+            }
+        }
+        .formStyle(.grouped)
+        .safeAreaInset(edge: .bottom, spacing: 0) { MessageBar() }
+        .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}

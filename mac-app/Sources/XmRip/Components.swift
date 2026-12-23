@@ -2,11 +2,6 @@ import AppKit
 import SwiftUI
 import XmRipKit
 
-extension Color {
-    /// Violet de l'icône Android. Fixe : la couleur d'accentuation du Mac peut être rouge et faire croire à une alerte.
-    static let brand = Color(red: 0x6F / 255, green: 0x5B / 255, blue: 1)
-}
-
 extension NoiseMode {
     var title: String {
         switch self {
@@ -21,14 +16,6 @@ extension NoiseMode {
         case .cancelling: return "waveform.slash"
         case .ambient: return "ear"
         case .off: return "circle.slash"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .cancelling: return .brand
-        case .ambient: return .teal
-        case .off: return .gray
         }
     }
 
@@ -47,10 +34,7 @@ extension Battery {
         }
     }
 
-    var color: Color {
-        if charging == .charging { return .green }
-        return level <= 15 ? .red : level <= 30 ? .orange : .brand
-    }
+    var isLow: Bool { level <= 15 && charging == .no }
 
     var caption: String {
         switch charging {
@@ -83,58 +67,77 @@ struct HeadsetPhoto: View {
     }
 }
 
-/// Photo du casque dans l'anneau de batterie, ouvert en bas, avec une lueur à la couleur du mode de bruit.
-struct BatteryRing: View {
-    let look: HeadsetLook
-    let battery: Battery?
-    let noise: NoiseMode?
-    var size: CGFloat = 176
-
-    private var line: CGFloat { size * 0.05 }
+/// Icône et pourcentage, en rouge seulement quand il faut recharger.
+struct BatteryLabel: View {
+    let battery: Battery
+    var showsCaption = false
 
     var body: some View {
-        ZStack {
-            Circle().fill(RadialGradient(colors: [(noise?.color ?? .gray).opacity(0.28), .clear], center: .center,
-                                         startRadius: 0, endRadius: size * 0.52))
-            arc(1).stroke(.quaternary, style: StrokeStyle(lineWidth: line, lineCap: .round))
-            if let battery {
-                arc(CGFloat(battery.level) / 100).stroke(battery.color, style: StrokeStyle(lineWidth: line, lineCap: .round))
-            }
-            HeadsetPhoto(look: look).frame(height: size * 0.72).opacity(battery == nil ? 0.45 : 1)
+        HStack(spacing: 5) {
+            Image(systemName: battery.symbol).accessibilityHidden(true)
+            Text(showsCaption ? "\(battery.level) %, \(battery.caption.lowercased())" : "\(battery.level) %").monospacedDigit()
         }
-        .frame(width: size, height: size)
-        .animation(.easeOut(duration: 0.5), value: battery)
-        .animation(.easeInOut(duration: 0.3), value: noise)
-        .accessibilityElement()
+        .foregroundStyle(battery.isLow ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+        .accessibilityElement(children: .combine)
         .accessibilityLabel("Batterie du casque")
-        .accessibilityValue(battery.map { "\($0.level) %, \($0.caption)" } ?? "inconnue")
-    }
-
-    private func arc(_ part: CGFloat) -> some Shape {
-        Circle().inset(by: line / 2).trim(from: 0, to: 0.75 * part).rotation(.degrees(135))
+        .accessibilityValue("\(battery.level) %, \(battery.caption)")
     }
 }
 
-/// Trois gros boutons, un par mode de bruit.
+/// Sélecteur segmenté des modes de bruit. Le `Picker` segmenté de macOS ne montre pas l'icône et le texte ensemble.
 struct NoisePicker: View {
     @Environment(HeadsetModel.self) private var model
-    var compact = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 2) {
             ForEach(NoiseMode.displayed, id: \.self) { mode in
                 let selected = model.state.noise?.mode == mode
                 Button { if !selected { model.setNoise(mode) } } label: {
-                    VStack(spacing: compact ? 4 : 7) {
-                        Image(systemName: mode.symbol).font(compact ? .body : .title2).frame(height: compact ? 18 : 26)
-                        Text(mode.title).font(compact ? .caption : .callout).fontWeight(.medium)
+                    VStack(spacing: 3) {
+                        Image(systemName: mode.symbol).font(.title3).frame(height: 20)
+                        Text(mode.title).fontWeight(selected ? .semibold : .regular)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 10).fill(colorScheme == .dark ? Color.white.opacity(0.24) : .white)
+                                .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
+                        }
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 13))
+        .disabled(model.state.noise == nil)
+        .animation(.easeInOut(duration: 0.2), value: model.state.noise?.mode)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Contrôle du bruit")
+    }
+}
+
+/// Boutons ronds du panneau de la barre des menus, comme dans le Centre de contrôle.
+struct NoiseButtons: View {
+    @Environment(HeadsetModel.self) private var model
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(NoiseMode.displayed, id: \.self) { mode in
+                let selected = model.state.noise?.mode == mode
+                Button { if !selected { model.setNoise(mode) } } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: mode.symbol).font(.title2)
+                            .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                            .frame(width: 44, height: 44)
+                            .background(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), in: Circle())
+                        Text(mode.title).font(.callout).fontWeight(selected ? .semibold : .regular)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, compact ? 8 : 13)
-                    .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                    .background(selected ? AnyShapeStyle(mode.color.gradient) : AnyShapeStyle(.quaternary.opacity(0.6)),
-                                in: RoundedRectangle(cornerRadius: 10))
-                    .contentShape(RoundedRectangle(cornerRadius: 10))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -142,6 +145,8 @@ struct NoisePicker: View {
         }
         .disabled(model.state.noise == nil)
         .animation(.easeInOut(duration: 0.2), value: model.state.noise?.mode)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Contrôle du bruit")
     }
 }
 
@@ -210,7 +215,10 @@ struct AmbientControls: View {
 
     var body: some View {
         if let noise = model.state.noise, noise.mode == .ambient {
-            Toggle("Niveau automatique", isOn: Binding(get: { noise.auto }, set: { model.setNoise(.ambient, auto: $0) }))
+            Toggle(isOn: Binding(get: { noise.auto }, set: { model.setNoise(.ambient, auto: $0) })) {
+                Text("Niveau automatique").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .toggleStyle(.switch)
                 .help("Le casque règle le niveau selon le bruit autour de toi")
             LabeledContent("Niveau") {
                 CommitSlider(label: "Niveau du son ambiant", value: model.ambientLevel, range: 1...Mdr.ambientMax) {

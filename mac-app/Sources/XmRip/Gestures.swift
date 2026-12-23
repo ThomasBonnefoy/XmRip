@@ -41,33 +41,27 @@ enum GestureAction: Hashable {
     }
 }
 
-struct GestureSection: View {
+/// Une ligne par geste, à placer dans une section.
+struct GestureRows: View {
     @Environment(HeadsetModel.self) private var model
 
-    var body: some View {
-        Section {
-            ForEach(HeadsetGesture.allCases, id: \.self) { gesture in
-                let action = model.gestureActions[gesture]
-                LabeledContent(gesture.title) {
-                    Menu(action?.title ?? "Rien") {
-                        Button("Rien") { model.gestureActions[gesture] = nil }
-                        Divider()
-                        ForEach([GestureAction.playPause, .next, .previous], id: \.self) { choice in
-                            Button(choice.title) { model.gestureActions[gesture] = choice }
-                        }
-                        Divider()
-                        Button("Ouvrir une app…") { chooseApp(for: gesture) }
+    @ViewBuilder var body: some View {
+        ForEach(HeadsetGesture.allCases, id: \.self) { gesture in
+            let action = model.gestureActions[gesture]
+            LabeledContent(gesture.title) {
+                Menu(action?.title ?? "Rien") {
+                    Button("Rien") { model.gestureActions[gesture] = nil }
+                    Divider()
+                    ForEach([GestureAction.playPause, .next, .previous], id: \.self) { choice in
+                        Button(choice.title) { model.gestureActions[gesture] = choice }
                     }
-                    .fixedSize()
+                    Divider()
+                    Button("Ouvrir une app…") { chooseApp(for: gesture) }
                 }
+                .fixedSize()
             }
-            if let last = model.lastGesture { Text(last).font(.caption).foregroundStyle(.secondary) }
-        } header: {
-            Text("Bouton de bruit : actions du Mac")
-        } footer: {
-            Text("Une action garde la liaison ouverte : l'app du téléphone ne peut plus piloter le casque.")
-                .frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.secondary)
         }
+        if let last = model.lastGesture { Text(last).font(.caption).foregroundStyle(.secondary) }
     }
 
     private func chooseApp(for gesture: HeadsetGesture) {

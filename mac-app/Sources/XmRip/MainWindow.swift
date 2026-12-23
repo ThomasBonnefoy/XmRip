@@ -2,7 +2,7 @@ import SwiftUI
 import XmRipKit
 
 enum Page: String, CaseIterable, Identifiable {
-    case home = "Accueil", sound = "Son", devices = "Appareils", settings = "Réglages"
+    case home = "Casque", sound = "Son", devices = "Appareils", controls = "Commandes"
     var id: Self { self }
 
     var symbol: String {
@@ -10,7 +10,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .home: return "headphones"
         case .sound: return "slider.vertical.3"
         case .devices: return "laptopcomputer.and.iphone"
-        case .settings: return "gearshape"
+        case .controls: return "hand.tap"
         }
     }
 }
@@ -21,17 +21,20 @@ struct MainWindow: View {
 
     var body: some View {
         NavigationSplitView {
-            List(Page.allCases, selection: Binding(get: { page }, set: { page = $0 ?? page })) { page in
-                Label(page.rawValue, systemImage: page.symbol)
+            List(selection: Binding(get: { page }, set: { page = $0 ?? page })) {
+                Section(model.name) {
+                    ForEach(Page.allCases) { Label($0.rawValue, systemImage: $0.symbol) }
+                }
             }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 185, max: 230)
-            .safeAreaInset(edge: .bottom) { SidebarStatus().padding(12) }
+            .navigationSplitViewColumnWidth(min: 180, ideal: 204, max: 250)
         } detail: {
             detail
                 .frame(minWidth: 480, minHeight: 480)
                 .navigationTitle(page.rawValue)
+                .navigationSubtitle(subtitle)
                 .safeAreaInset(edge: .bottom, spacing: 0) { MessageBar() }
                 .toolbar {
+                    if model.pending > 0 { ProgressView().controlSize(.small).padding(.horizontal, 6) }
                     Button { page == .devices ? model.readDevices() : model.refreshAll() } label: {
                         Label("Actualiser", systemImage: "arrow.clockwise")
                     }
@@ -41,47 +44,29 @@ struct MainWindow: View {
         }
     }
 
+    private var ready: Bool { model.isConnected && model.state.battery != nil }
+
+    private var subtitle: String {
+        guard ready, let battery = model.state.battery else { return model.isConnected ? "Connecté à ce Mac" : "Non connecté" }
+        // La page Casque montre déjà le nom et la batterie en grand.
+        return page == .home ? "Connecté à ce Mac" : "\(model.name) · \(battery.level) %"
+    }
+
     @ViewBuilder private var detail: some View {
-        // Les réglages du Mac restent accessibles sans casque.
-        if page == .settings {
-            SettingsPage()
-        } else if !model.isConnected || model.state.battery == nil {
-            WaitingView()
-        } else {
+        if ready {
             switch page {
-            case .home, .settings: HomePage()
+            case .home: HomePage()
             case .sound: SoundPage()
             case .devices: DevicesPage()
+            case .controls: ControlsPage()
             }
+        } else {
+            WaitingView()
         }
     }
 }
 
-private struct SidebarStatus: View {
-    @Environment(HeadsetModel.self) private var model
-
-    var body: some View {
-        HStack(spacing: 9) {
-            HeadsetPhoto(look: model.look).frame(width: 26, height: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(model.name).font(.callout).fontWeight(.medium).lineLimit(1)
-                HStack(spacing: 4) {
-                    if model.isConnected, let battery = model.state.battery {
-                        Image(systemName: battery.symbol)
-                        Text("\(battery.level) %").monospacedDigit()
-                    } else {
-                        Text(model.isConnected ? "Connecté" : "Non connecté")
-                    }
-                }
-                .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            if model.pending > 0 { ProgressView().controlSize(.small) }
-        }
-    }
-}
-
-private struct MessageBar: View {
+struct MessageBar: View {
     @Environment(HeadsetModel.self) private var model
 
     var body: some View {
@@ -105,7 +90,7 @@ private struct WaitingView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            BatteryRing(look: model.look, battery: nil, noise: nil)
+            HeadsetPhoto(look: model.look).frame(height: 150).opacity(0.45).accessibilityHidden(true)
             if model.headset == nil {
                 Text("Aucun casque Sony appairé").font(.title2).fontWeight(.semibold)
                 Text("Appaire ton casque dans les réglages Bluetooth du Mac, puis actualise.").foregroundStyle(.secondary)

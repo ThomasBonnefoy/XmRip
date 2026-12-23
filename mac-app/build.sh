@@ -14,7 +14,8 @@ bin=$(swift build -c release --package-path "$dir" --show-bin-path)
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin/XmRip" "$app/Contents/MacOS/XmRip"
+# SwiftPM inscrit la version minimale à la place de celle du SDK : macOS donnerait alors à l'app son ancienne apparence.
+vtool -set-build-version macos 14.0 "$(xcrun --sdk macosx --show-sdk-version)" -replace -output "$app/Contents/MacOS/XmRip" "$bin/XmRip"
 cp "$dir/Resources/Info.plist" "$app/Contents/Info.plist"
 # Numéro neuf à chaque fois : macOS ne relit la liste des boutons du Centre de contrôle que si la version change.
 version=$(date +%Y%m%d.%H%M%S)
