@@ -74,6 +74,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | `app/` | L'app Android : `protocol/` (trames et session MDR, sans Android), `bt/` (liaison RFCOMM), `HeadsetController` (file de commandes et état), `ui/` (thème, vues dessinées, quatre pages), plus tuile, widget, raccourcis et surveillances en arrière-plan |
 | `reference/` | Copie statique de libmdr et documentation du protocole (voir plus haut) |
 | `desktop/`, `tools/pc-bridge/` | Banc de test PC (voir plus bas) |
+| `mac-app/` | App Mac native, protocole porté en Swift ([mode d'emploi](mac-app/README.md)) |
 | `pc-app/` | Appli Windows de test (voir plus bas) |
 
 Historique : branches de fonctionnalité fusionnées dans `main` sans avance rapide, tags `v0.1.0`, `v0.2.0`, `v0.3.0`.
