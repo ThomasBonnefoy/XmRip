@@ -4,7 +4,7 @@ App native (SwiftUI, macOS 14 et plus) pour régler un casque Sony WH-1000XM6 sa
 
 ```
 ./build.sh --open       # compile dist/XmRip.app et la lance (il faut Xcode)
-./build.sh --install    # la copie dans /Applications
+./build.sh --install    # la déplace dans /Applications ; quitter XmRip avant
 swift test              # tests contre un faux casque, sans Bluetooth
 ```
 
@@ -16,6 +16,7 @@ swift test              # tests contre un faux casque, sans Bluetooth
 - Appareils du casque : connecter, déconnecter, oublier, basculer la lecture, mode appairage.
 - Speak-to-Chat, pause au retrait, bouton de bruit, annonces vocales, extinction.
 - Double et triple appui du bouton de bruit : action du Mac au choix (lecture, piste, ouvrir une app).
+- Centre de contrôle (macOS 26 et plus) : mode de bruit, Speak-to-Chat, batterie.
 - Sur le Mac : ouverture au démarrage, batterie dans la barre des menus, alerte sous 20 %.
 
 Le casque n'accepte qu'un client de contrôle à la fois. L'app garde la liaison ouverte tant qu'on s'en sert, puis la rend après une minute, sauf si « Garder le contrôle du casque » est coché ou si un geste a une action : le casque n'annonce ses gestes qu'à une liaison ouverte.
@@ -26,6 +27,7 @@ Le casque n'accepte qu'un client de contrôle à la fois. L'app garde la liaison
 |---|---|
 | `Sources/XmRipKit` | Protocole porté de `MdrSession.kt` (`MdrFramer`, `MdrSession`), file de commandes (`HeadsetClient`), liaison IOBluetooth (`RfcommTransport`), faux casque (`FakeHeadset`) |
 | `Sources/XmRip` | Interface : `HeadsetModel` (état et actions), pages, panneau de la barre des menus |
+| `Controls` | Boutons du Centre de contrôle : module isolé par macOS, compilé par `Controls/build.sh`. Il lit l'état écrit par l'app dans `~/Library/Application Support/XmRip` et lui envoie ses ordres par notification (`ControlLink.swift`) |
 
 Les photos du casque viennent de `app/src/main/res/drawable-nodpi` : ce sont des photos produit Sony, à remplacer avant toute diffusion.
 
@@ -35,6 +37,8 @@ Les photos du casque viennent de `app/src/main/res/drawable-nodpi` : ce sont des
 open dist/XmRip.app --args --demo 5     # faux casque ; le nombre est le code de couleur (5 = bleu)
 open -W --stdout /tmp/xmrip.txt dist/XmRip.app --args --check && cat /tmp/xmrip.txt
 ```
+
+Avec `--demo 5 --controls`, le faux casque sert aussi les boutons du Centre de contrôle. Pour les garder d'une fois sur l'autre, installer l'app dans /Applications.
 
 `--check` lit tout sur le vrai casque, change puis remet deux réglages inaudibles, et affiche les durées. Fermer d'abord l'app et celle du téléphone. Il passe par `open` parce que macOS n'accorde le Bluetooth qu'à une vraie app.
 

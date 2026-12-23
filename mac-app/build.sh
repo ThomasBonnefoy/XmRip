@@ -1,8 +1,9 @@
 #!/bin/sh
 # Compile XmRip pour Mac dans dist/XmRip.app (ignoré par git).
 #   --open     la lance ensuite
-#   --install  la copie dans /Applications
-# Il faut Xcode. Signature locale (ad hoc) : l'app n'est pas prête à être distribuée.
+#   --install  la déplace dans /Applications
+# Il faut Xcode. Signature avec le certificat « Apple Development » du trousseau s'il y en a un : macOS retient alors
+# l'accès Bluetooth d'une version à l'autre. Sinon signature ad hoc. L'app n'est pas prête à être distribuée.
 set -e
 dir=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$dir/.." && pwd)
@@ -20,12 +21,21 @@ cp "$root"/app/src/main/res/drawable-nodpi/headphones_*.webp "$app/Contents/Reso
 icons="$dir/.build/AppIcon.iconset"
 swift "$dir/make_icon.swift" "$icons"
 iconutil -c icns "$icons" -o "$app/Contents/Resources/AppIcon.icns"
-codesign --force --sign - "$app"
+identity=$(security find-identity -v -p codesigning | awk '/Apple Development/ { print $2; exit }')
+"$dir/Controls/build.sh" "$app" "${identity:--}"
+codesign --force --sign "${identity:--}" "$app"
 echo "App : $app"
 
 for option in "$@"; do
     case "$option" in
-        --install) rm -rf /Applications/XmRip.app && cp -R "$app" /Applications/ && echo "Installée dans /Applications" ;;
+        --install)
+            # Déplacée, pas copiée : avec deux apps de même identité, macOS perd les boutons du Centre de contrôle.
+            rm -rf /Applications/XmRip.app
+            mv "$app" /Applications/
+            app=/Applications/XmRip.app
+            # Sans cela, ils ne reviennent qu'au lancement suivant de l'app.
+            /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R -trusted "$app"
+            echo "Installée dans /Applications" ;;
         --open) open "$app" ;;
     esac
 done

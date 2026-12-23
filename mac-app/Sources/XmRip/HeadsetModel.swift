@@ -3,13 +3,14 @@ import IOBluetooth
 import Observation
 import ServiceManagement
 import UserNotifications
+import WidgetKit
 import XmRipKit
 
 /// État affiché par la fenêtre et par le menu, et actions sur le casque.
 @MainActor @Observable
 final class HeadsetModel: NSObject {
-    private(set) var state = HeadsetState()
-    private(set) var headset: KnownHeadset?
+    private(set) var state = HeadsetState() { didSet { publishControls() } }
+    private(set) var headset: KnownHeadset? { didSet { publishControls() } }
     private(set) var headsets: [KnownHeadset] = []
     /// Une session de contrôle est ouverte avec le casque.
     private(set) var isLinked = false
@@ -41,6 +42,8 @@ final class HeadsetModel: NSObject {
     @ObservationIgnored private var target: Target
     @ObservationIgnored private var lowBatteryWarned = false
     @ObservationIgnored private var refreshTimer: Timer?
+    /// Ce que voient les boutons du Centre de contrôle ; nil si cette instance ne les sert pas.
+    @ObservationIgnored private var controls: ControlSnapshot?
     @ObservationIgnored private var holdTimer: Timer?
     @ObservationIgnored private var holdFailures = 0
     @ObservationIgnored private var nextHoldAttempt = Date.distantPast
@@ -83,6 +86,8 @@ final class HeadsetModel: NSObject {
 
         client.onGesture = { [weak self] gesture in MainActor.assumeIsolated { self?.handle(gesture) } }
 
+        // La démo ne sert les boutons que si on le demande : ils sont ceux du vrai casque.
+        if !isDemo || CommandLine.arguments.contains("--controls") { serveControls() }
         findHeadset()
         updateHold()
         if isDemo {
@@ -221,18 +226,25 @@ final class HeadsetModel: NSObject {
     }
 
     /// Rend le casque avant de quitter, sinon il garde le canal occupé.
-    func shutDown() async { await client.release() }
+    func shutDown() async {
+        await client.release()
+        if controls != nil { save(ControlSnapshot()) }
+    }
 
     func releaseHeadset() { Task { await client.release() } }
 
     // MARK: Écritures : l'interface montre tout de suite l'état voulu, puis celui que le casque confirme.
 
     func setNoise(_ mode: NoiseMode, level: Int? = nil, auto: Bool? = nil) {
+        Task { await applyNoise(mode, level: level, auto: auto) }
+    }
+
+    private func applyNoise(_ mode: NoiseMode, level: Int? = nil, auto: Bool? = nil) async {
         let level = level ?? ambientLevel, auto = auto ?? state.noise?.auto ?? false
         if mode == .ambient { defaults.set(level, forKey: "ambientLevel") }
-        run({ $0.noise = NoiseState(mode: mode, level: mode == .ambient ? level : 0, auto: mode == .ambient && auto) }) {
-            try $0.setNoise(mode, level: level, auto: auto)
-        }
+        await perform(userInitiated: true, repeatable: true, {
+            $0.noise = NoiseState(mode: mode, level: mode == .ambient ? level : 0, auto: mode == .ambient && auto)
+        }) { try $0.setNoise(mode, level: level, auto: auto) }
     }
 
     /// Hors du mode ambiant le casque annonce 0 : on garde le dernier niveau choisi.
@@ -351,6 +363,61 @@ final class HeadsetModel: NSObject {
         if let color = new.color { defaults.set(color, forKey: "color") }
         if !isConnected { findHeadset() }
         warnIfLow()
+    }
+
+    // MARK: Centre de contrôle
+
+    private func serveControls() {
+        controls = ControlSnapshot.load()
+        DistributedNotificationCenter.default().addObserver(forName: ControlOrder.notification, object: nil, queue: .main) { [weak self] notification in
+            guard let (order, id) = ControlOrder.parse(notification) else { return }
+            MainActor.assumeIsolated { self?.obey(order, id) }
+        }
+    }
+
+    private func obey(_ order: ControlOrder, _ id: String) {
+        Task {
+            // Sans casque, le bouton affiche « Non connecté » : on ne va pas le réveiller pour autant.
+            if isConnected {
+                switch order {
+                case .nextNoise:
+                    let next: [NoiseMode: NoiseMode] = [.cancelling: .ambient, .ambient: .off, .off: .cancelling]
+                    await applyNoise(state.noise.flatMap { next[$0.mode] } ?? .cancelling)
+                case .speakToChatOn, .speakToChatOff:
+                    let on = order == .speakToChatOn
+                    await perform(userInitiated: true, repeatable: true, { $0.settings.speakToChat = on }) { try $0.setSpeakToChat(on) }
+                }
+            }
+            guard var snapshot = controls else { return }
+            snapshot.handled = id
+            save(snapshot)
+        }
+    }
+
+    /// Écrit l'état pour les boutons s'il a changé, et demande à macOS de les redessiner.
+    private func publishControls() {
+        guard let old = controls else { return }
+        let new = ControlSnapshot(pid: getpid(), isConnected: isConnected, battery: state.battery?.level, noise: state.noise?.mode.rawValue,
+                                  speakToChat: state.settings.speakToChat, handled: old.handled)
+        if new != old { save(new) }
+    }
+
+    private func save(_ snapshot: ControlSnapshot) {
+        let old = controls
+        controls = snapshot
+        snapshot.save()
+        guard #available(macOS 26.0, *) else { return }
+        for kind in ControlKind.allCases {
+            let changed: Bool
+            switch kind {
+            case .noise: changed = old?.noise != snapshot.noise
+            case .speakToChat: changed = old?.speakToChat != snapshot.speakToChat
+            case .battery: changed = old?.battery != snapshot.battery
+            }
+            if changed || old?.isConnected != snapshot.isConnected || old?.pid != snapshot.pid {
+                ControlCenter.shared.reloadControls(ofKind: kind.rawValue)
+            }
+        }
     }
 
     // MARK: Mac
