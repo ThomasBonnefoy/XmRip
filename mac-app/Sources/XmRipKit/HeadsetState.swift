@@ -22,6 +22,11 @@ public enum Charging: Equatable, Sendable { case no, charging, charged, unknown 
 public struct Battery: Equatable, Sendable {
     public var level: Int
     public var charging: Charging
+
+    public init(level: Int, charging: Charging) {
+        self.level = level
+        self.charging = charging
+    }
 }
 
 public enum EqPreset: UInt8, CaseIterable, Sendable {

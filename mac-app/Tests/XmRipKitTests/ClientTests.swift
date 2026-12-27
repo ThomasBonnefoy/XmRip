@@ -39,6 +39,19 @@ final class ClientTests: XCTestCase {
         await fulfillment(of: [released], timeout: 3)
     }
 
+    /// La baisse n'est pas annoncée : seule une relecture la montre, sur la session déjà ouverte.
+    func testRereadsTheBatteryOnAnOpenSession() async throws {
+        let fake = FakeHeadset(battery: 64)
+        var opened = 0
+        let client = HeadsetClient { _ in opened += 1; return fake }
+        let before = try await client.perform { try $0.refreshStatus() }
+        fake.setBattery(18)
+        let idle = try await client.perform { _ in }
+        let after = try await client.perform { try $0.refreshStatus() }
+        XCTAssertEqual([before, idle, after].map { $0.battery?.level }, [64, 64, 18])
+        XCTAssertEqual(opened, 1)
+    }
+
     func testPublishesSpontaneousChanges() async throws {
         let fake = FakeHeadset()
         let client = HeadsetClient { _ in fake }

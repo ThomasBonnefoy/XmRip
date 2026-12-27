@@ -34,7 +34,7 @@ extension Battery {
         }
     }
 
-    var isLow: Bool { level <= 15 && charging == .no }
+    var isLow: Bool { level <= 20 && charging == .no }
 
     var caption: String {
         switch charging {

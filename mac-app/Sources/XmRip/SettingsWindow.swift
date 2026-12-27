@@ -14,7 +14,13 @@ struct SettingsWindow: View {
                     Text("Afficher dans la barre des menus")
                     if !model.showsMenuBar { Text("Pour retrouver XmRip, ouvre-la depuis Applications.") }
                 }
-                Toggle("Prévenir quand la batterie est faible", isOn: $model.warnsLowBattery)
+            }
+            Section("Bulle sous la barre des menus") {
+                Toggle("À la connexion du casque", isOn: $model.showsConnection)
+                Toggle(isOn: $model.warnsLowBattery) {
+                    Text("Quand la batterie est faible")
+                    Text("À 20 %, puis à 10 %.")
+                }
             }
             Section("Liaison avec le casque") {
                 Toggle(isOn: model.needsGestures ? .constant(true) : $model.keepsConnection) {

@@ -3,7 +3,6 @@ import IOBluetooth
 import Observation
 import OSLog
 import ServiceManagement
-import UserNotifications
 import WidgetKit
 import XmRipKit
 
@@ -35,7 +34,8 @@ final class HeadsetModel: NSObject {
     var playback: Playback? { usesMac ? macPlayback : state.playback }
     private var usesMac: Bool { Playback.usesMac(headset: state.playback, mac: macPlayback) }
     var showsMenuBar: Bool { didSet { store(showsMenuBar, "showsMenuBar") } }
-    var warnsLowBattery: Bool { didSet { store(warnsLowBattery, "warnsLowBattery"); if warnsLowBattery { askForNotifications() } } }
+    var showsConnection: Bool { didSet { store(showsConnection, "showsConnection") } }
+    var warnsLowBattery: Bool { didSet { store(warnsLowBattery, "warnsLowBattery") } }
 
     let isDemo: Bool
     /// La démo a ses propres préférences : elle ne touche pas à celles du vrai casque.
@@ -44,7 +44,10 @@ final class HeadsetModel: NSObject {
 
     @ObservationIgnored private var client: HeadsetClient!
     @ObservationIgnored private var target: Target
-    @ObservationIgnored private var lowBatteryWarned = false
+    @ObservationIgnored private let bubble = Bubble()
+    @ObservationIgnored private var lowBattery = LowBatteryWatch()
+    /// La connexion en cours a déjà eu sa bulle, ou existait avant l'app.
+    @ObservationIgnored private var connectionSeen = false
     @ObservationIgnored private var refreshTimer: Timer?
     /// Ce que voient les boutons du Centre de contrôle ; nil si cette instance ne les sert pas.
     @ObservationIgnored private var controls: ControlSnapshot?
@@ -61,6 +64,7 @@ final class HeadsetModel: NSObject {
     /// Sans elle, macOS endort l'app sans fenêtre et les gestes arrivent en retard.
     @ObservationIgnored private var activity: NSObjectProtocol?
     private static let log = Logger(subsystem: "com.xmrip.mac", category: "gestes")
+    private static let batteryLog = Logger(subsystem: "com.xmrip.mac", category: "batterie")
 
     /// Adresse du casque visé, lue par la file du client pendant que l'interface peut en changer.
     private final class Target: @unchecked Sendable {
@@ -72,13 +76,14 @@ final class HeadsetModel: NSObject {
         }
     }
 
-    init(demoColor: UInt8? = nil) {
+    init(demoColor: UInt8? = nil, demoBattery: UInt8 = 64) {
         let defaults = demoColor == nil ? UserDefaults.standard : UserDefaults(suiteName: "com.xmrip.mac.demo") ?? .standard
         self.defaults = defaults
-        defaults.register(defaults: ["showsMenuBar": true, "rescuesTouch": true])
+        defaults.register(defaults: ["showsMenuBar": true, "rescuesTouch": true, "showsConnection": true, "warnsLowBattery": true])
         rescuesTouch = defaults.bool(forKey: "rescuesTouch")
         keepsConnection = defaults.bool(forKey: "keepsConnection")
         showsMenuBar = defaults.bool(forKey: "showsMenuBar")
+        showsConnection = defaults.bool(forKey: "showsConnection")
         warnsLowBattery = defaults.bool(forKey: "warnsLowBattery")
         gestureActions = Dictionary(uniqueKeysWithValues: HeadsetGesture.allCases.compactMap { gesture in
             defaults.string(forKey: gesture.rawValue).flatMap(GestureAction.init(stored:)).map { (gesture, $0) }
@@ -90,7 +95,7 @@ final class HeadsetModel: NSObject {
         super.init()
 
         client = HeadsetClient { userInitiated in
-            if let demoColor { return FakeHeadset(color: demoColor) }
+            if let demoColor { return FakeHeadset(color: demoColor, battery: demoBattery) }
             guard let address = target.address else { throw MdrError.unavailable("Aucun casque Sony appairé à ce Mac.") }
             return try RfcommTransport.open(address: address, userInitiated: userInitiated)
         }
@@ -107,9 +112,11 @@ final class HeadsetModel: NSObject {
         findHeadset()
         updateHold()
         if isDemo {
+            showConnection()
             refreshAll(userInitiated: false)
             return
         }
+        connectionSeen = isConnected
         IOBluetoothDevice.register(forConnectNotifications: self, selector: #selector(deviceConnected(_:device:)))
         if let device = IOBluetoothDevice(addressString: target.address ?? "") { watchDisconnection(of: device) }
         if isConnected { refreshAll(userInitiated: false) }
@@ -145,7 +152,9 @@ final class HeadsetModel: NSObject {
         Task {
             await client.reset()
             state = HeadsetState()
+            lowBattery = LowBatteryWatch()
             findHeadset()
+            connectionSeen = isConnected
             if isConnected { refreshAll(userInitiated: false) }
         }
     }
@@ -155,6 +164,7 @@ final class HeadsetModel: NSObject {
             findHeadset()
             guard let headset, headset.isConnected, device.addressString.map(Self.normalized) == headset.address else { return }
             watchDisconnection(of: device)
+            if !connectionSeen { showConnection() }
             // Le service de contrôle n'est pas prêt dès la connexion audio.
             Task {
                 try? await Task.sleep(for: .seconds(3))
@@ -165,7 +175,10 @@ final class HeadsetModel: NSObject {
 
     @objc nonisolated private func deviceDisconnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
         notification.unregister()
-        MainActor.assumeIsolated { findHeadset() }
+        MainActor.assumeIsolated {
+            findHeadset()
+            if device.addressString.map(Self.normalized) == headset?.address { connectionSeen = false }
+        }
     }
 
     private func watchDisconnection(of device: IOBluetoothDevice) {
@@ -276,13 +289,18 @@ final class HeadsetModel: NSObject {
 
     func readDevices() { run { try $0.readDevices() } }
 
-    /// Batterie de la barre des menus : on ouvre une session le temps de la lire, puis on rend le casque au téléphone.
+    /// Batterie de la barre des menus et de l'alerte. Relue même sur une liaison ouverte : rien ne garantit que le casque
+    /// annonce chaque baisse. Sans liaison, on ouvre une session le temps de lire, puis on rend le casque au téléphone.
     private func refreshInBackground() {
         findHeadset()
-        guard isConnected, !isLinked, pending == 0 else { return }
+        guard isConnected, pending == 0 else { return }
+        let wasLinked = isLinked, known = state.battery?.level ?? -1
         Task {
-            if let new = try? await client.perform(userInitiated: false, { try $0.refreshStatus() }) { apply(new) }
-            if !holdsConnection && pending == 0 { await client.release() }
+            if let new = try? await client.perform(userInitiated: false, { try $0.refreshStatus() }) {
+                Self.batteryLog.notice("relue \(new.battery?.level ?? -1) %, connue \(known) %, liaison déjà ouverte \(wasLinked)")
+                if pending == 0 { apply(new) }
+            }
+            if !holdsConnection, !wasLinked, pending == 0 { await client.release() }
         }
     }
 
@@ -424,7 +442,31 @@ final class HeadsetModel: NSObject {
         if state != new { state = new }
         if let color = new.color { defaults.set(color, forKey: "color") }
         if !isConnected { findHeadset() }
-        warnIfLow()
+        guard let battery = new.battery else { return }
+        bubble.update(battery: battery)
+        if lowBattery.shouldWarn(battery), warnsLowBattery {
+            showBubble(battery.level <= LowBatteryWatch.levels[0] ? "Batterie très faible" : "Batterie faible", battery, for: .seconds(6))
+        }
+    }
+
+    // MARK: Bulle
+
+    private func showConnection() {
+        connectionSeen = true
+        guard showsConnection else { return }
+        // `state` garde la batterie de la fois d'avant : on attend celle que macOS reçoit, puis celle du casque.
+        showBubble("Connecté", nil)
+        guard !isDemo, let name = headset?.name else { return }
+        Task {
+            while bubble.isVisible {
+                if let battery = SystemBattery.read(name: name) { return bubble.update(battery: battery) }
+                try? await Task.sleep(for: .seconds(0.3))
+            }
+        }
+    }
+
+    private func showBubble(_ message: String, _ battery: Battery?, for duration: Duration = .seconds(4)) {
+        bubble.show(Bubble.Content(title: name, message: message, battery: battery, look: look), for: duration)
     }
 
     // MARK: Centre de contrôle
@@ -509,26 +551,4 @@ final class HeadsetModel: NSObject {
     }
 
     private func store(_ value: Bool, _ key: String) { defaults.set(value, forKey: key) }
-
-    private func askForNotifications() {
-        Task {
-            let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
-            if !granted {
-                warnsLowBattery = false
-                message = "Autorise les notifications de XmRip dans les Réglages du Mac."
-            }
-        }
-    }
-
-    /// Une alerte sous 20 %, puis plus rien avant d'être repassé au-dessus de 25 % ou en charge.
-    private func warnIfLow() {
-        guard let battery = state.battery else { return }
-        if battery.level > 25 || battery.charging == .charging { lowBatteryWarned = false }
-        guard warnsLowBattery, !lowBatteryWarned, battery.level <= 20, battery.charging == .no else { return }
-        lowBatteryWarned = true
-        let content = UNMutableNotificationContent()
-        content.title = "\(name) : \(battery.level) %"
-        content.body = "Pense à recharger le casque."
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "low-battery", content: content, trigger: nil))
-    }
 }

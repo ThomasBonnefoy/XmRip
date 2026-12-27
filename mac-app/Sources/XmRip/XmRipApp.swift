@@ -48,11 +48,12 @@ struct XmRipApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// `--demo [couleur]` : faux casque en mémoire, pour essayer l'interface sans le vrai.
+    /// `--demo [couleur] [batterie]` : faux casque en mémoire, pour essayer l'interface sans le vrai.
     let model: HeadsetModel = {
         let arguments = CommandLine.arguments
         guard let i = arguments.firstIndex(of: "--demo") else { return HeadsetModel() }
-        return HeadsetModel(demoColor: arguments.dropFirst(i + 1).first.flatMap { UInt8($0) } ?? 1)
+        let numbers = arguments[(i + 1)...].prefix(2).map { UInt8($0) }
+        return HeadsetModel(demoColor: numbers.first.flatMap { $0 } ?? 1, demoBattery: numbers.dropFirst().first.flatMap { $0 } ?? 64)
     }()
 
     /// Sans fenêtre, l'app continue tant qu'elle sert à quelque chose : barre des menus ou gestes du casque.
