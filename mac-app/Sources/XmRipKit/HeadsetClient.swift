@@ -15,6 +15,7 @@ public final class HeadsetClient: @unchecked Sendable {
     public var onState: ((HeadsetState) -> Void)?
     public var onLink: ((Bool) -> Void)?
     public var onGesture: ((HeadsetGesture) -> Void)?
+    public var onTouch: ((TouchGesture) -> Void)?
 
     private let queue = DispatchQueue(label: "com.xmrip.headset")
     private let connector: Connector
@@ -121,6 +122,7 @@ public final class HeadsetClient: @unchecked Sendable {
         let session = MdrSession(transport: transport)
         session.seed(from: last)
         session.onGesture = { [weak self] gesture in DispatchQueue.main.async { self?.onGesture?(gesture) } }
+        session.onTouch = { [weak self] touch in DispatchQueue.main.async { self?.onTouch?(touch) } }
         do {
             try session.handshake()
             if wantsGestures { try session.enableGestures() }

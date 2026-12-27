@@ -10,17 +10,20 @@ struct SettingsWindow: View {
         Form {
             Section("Général") {
                 Toggle("Ouvrir au démarrage du Mac", isOn: $model.launchesAtLogin)
-                Toggle("Afficher dans la barre des menus", isOn: $model.showsMenuBar)
+                Toggle(isOn: $model.showsMenuBar) {
+                    Text("Afficher dans la barre des menus")
+                    if !model.showsMenuBar { Text("Pour retrouver XmRip, ouvre-la depuis Applications.") }
+                }
                 Toggle("Prévenir quand la batterie est faible", isOn: $model.warnsLowBattery)
             }
             Section("Liaison avec le casque") {
-                Toggle(isOn: model.gestureActions.isEmpty ? $model.keepsConnection : .constant(true)) {
+                Toggle(isOn: model.needsGestures ? .constant(true) : $model.keepsConnection) {
                     Text("Garder le contrôle du casque")
-                    Text(model.gestureActions.isEmpty
-                         ? "L'app du téléphone ne peut plus le piloter. Sinon XmRip le rend après une minute."
-                         : "Obligatoire tant qu'un double ou triple appui a une action.")
+                    Text(model.needsGestures
+                         ? "Obligatoire tant que XmRip s'occupe des gestes ou du bouton du casque (page Commandes)."
+                         : "L'app du téléphone ne peut plus le piloter. Sinon XmRip le rend après une minute.")
                 }
-                .disabled(!model.gestureActions.isEmpty)
+                .disabled(model.needsGestures)
                 LabeledContent("Liaison") {
                     HStack {
                         Text(model.isLinked ? "Ouverte" : "Rendue au téléphone")

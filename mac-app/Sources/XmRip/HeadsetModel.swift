@@ -1,6 +1,7 @@
 import AppKit
 import IOBluetooth
 import Observation
+import OSLog
 import ServiceManagement
 import UserNotifications
 import WidgetKit
@@ -26,6 +27,9 @@ final class HeadsetModel: NSObject {
         }
     }
     private(set) var lastGesture: String?
+    /// Exécuter les gestes tactiles quand la télécommande Bluetooth du casque ne les transmet plus au Mac.
+    var rescuesTouch: Bool { didSet { store(rescuesTouch, "rescuesTouch"); updateHold() } }
+    private(set) var lastRescue: String?
     private var macPlayback: Playback?
     /// Lecture à afficher : celle du Mac ou celle du téléphone, selon qui joue.
     var playback: Playback? { usesMac ? macPlayback : state.playback }
@@ -44,9 +48,19 @@ final class HeadsetModel: NSObject {
     @ObservationIgnored private var refreshTimer: Timer?
     /// Ce que voient les boutons du Centre de contrôle ; nil si cette instance ne les sert pas.
     @ObservationIgnored private var controls: ControlSnapshot?
+    /// Boutons qui montrent peut-être un ancien état.
+    @ObservationIgnored private var staleControls = Set(ControlKind.allCases)
+    /// Bouton dont on exécute l'ordre : macOS le redessinera de lui-même à la fin.
+    @ObservationIgnored private var busyControl: ControlKind?
     @ObservationIgnored private var holdTimer: Timer?
     @ObservationIgnored private var holdFailures = 0
     @ObservationIgnored private var nextHoldAttempt = Date.distantPast
+    @ObservationIgnored private let systemLog = SystemLog()
+    /// Dernière pause faite à la place du casque : le double appui suivant doit relancer le Mac.
+    @ObservationIgnored private var rescuePause = Date.distantPast
+    /// Sans elle, macOS endort l'app sans fenêtre et les gestes arrivent en retard.
+    @ObservationIgnored private var activity: NSObjectProtocol?
+    private static let log = Logger(subsystem: "com.xmrip.mac", category: "gestes")
 
     /// Adresse du casque visé, lue par la file du client pendant que l'interface peut en changer.
     private final class Target: @unchecked Sendable {
@@ -61,7 +75,8 @@ final class HeadsetModel: NSObject {
     init(demoColor: UInt8? = nil) {
         let defaults = demoColor == nil ? UserDefaults.standard : UserDefaults(suiteName: "com.xmrip.mac.demo") ?? .standard
         self.defaults = defaults
-        defaults.register(defaults: ["showsMenuBar": true])
+        defaults.register(defaults: ["showsMenuBar": true, "rescuesTouch": true])
+        rescuesTouch = defaults.bool(forKey: "rescuesTouch")
         keepsConnection = defaults.bool(forKey: "keepsConnection")
         showsMenuBar = defaults.bool(forKey: "showsMenuBar")
         warnsLowBattery = defaults.bool(forKey: "warnsLowBattery")
@@ -85,6 +100,7 @@ final class HeadsetModel: NSObject {
         client.onLink = { [weak self] linked in MainActor.assumeIsolated { self?.isLinked = linked } }
 
         client.onGesture = { [weak self] gesture in MainActor.assumeIsolated { self?.handle(gesture) } }
+        client.onTouch = { [weak self] touch in MainActor.assumeIsolated { self?.check(touch) } }
 
         // La démo ne sert les boutons que si on le demande : ils sont ceux du vrai casque.
         if !isDemo || CommandLine.arguments.contains("--controls") { serveControls() }
@@ -164,11 +180,21 @@ final class HeadsetModel: NSObject {
     // MARK: Liaison gardée ouverte
 
     /// Les gestes n'arrivent que si la session reste ouverte.
-    var holdsConnection: Bool { keepsConnection || !gestureActions.isEmpty }
+    var holdsConnection: Bool { keepsConnection || needsGestures }
+    var needsGestures: Bool { rescuesTouch || !gestureActions.isEmpty }
 
     private func updateHold() {
         client.setKeepsConnection(holdsConnection || isDemo)
-        client.setWantsGestures(!gestureActions.isEmpty)
+        client.setWantsGestures(needsGestures)
+        if controls != nil || (rescuesTouch && !isDemo) { systemLog.start() } else { systemLog.stop() }
+        if !isDemo {
+            if holdsConnection {
+                activity = activity ?? ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Gestes du casque")
+            } else if let old = activity {
+                ProcessInfo.processInfo.endActivity(old)
+                activity = nil
+            }
+        }
         (holdFailures, nextHoldAttempt) = (0, .distantPast)
         reopenIfHeld()
     }
@@ -202,6 +228,41 @@ final class HeadsetModel: NSObject {
         }
     }
 
+    /// Le casque vient d'annoncer un geste tactile. S'il l'a aussi transmis au Mac, il n'y a rien à faire.
+    private func check(_ touch: TouchGesture) {
+        guard rescuesTouch, !isDemo else { return }
+        let start = Date()
+        Task {
+            // Liaison coupée : inutile d'attendre une commande qui ne viendra pas.
+            let deaf = systemLog.link.isDeaf()
+            if !deaf { try? await Task.sleep(for: .seconds(0.4)) }
+            let heard = systemLog.link.heard(since: start.addingTimeInterval(-1))
+            Self.log.notice("\(touch.rawValue, privacy: .public) : reçu par le Mac \(heard), liaison coupée \(deaf), journal lisible \(self.systemLog.link.isKnown)")
+            guard !heard, systemLog.link.isKnown else { return }
+            await rescue(touch)
+        }
+    }
+
+    private func rescue(_ touch: TouchGesture) async {
+        await refreshMacPlayback()
+        // Le Mac joue, ou c'est nous qui l'avons mis en pause ; sinon le geste est peut-être pour le téléphone.
+        guard let mac = macPlayback, mac.isPlaying || Date().timeIntervalSince(rescuePause) < 600 || usesMac else { return }
+        let command: PlaybackCommand
+        switch touch {
+        case .doubleTap: command = mac.isPlaying ? .pause : .play
+        case .forward: command = .next
+        case .back: command = .previous
+        }
+        let accepted = await MacPlayer.send(command)
+        Self.log.notice("rattrapage \(touch.rawValue, privacy: .public) : commande \(command.rawValue), acceptée \(accepted)")
+        guard accepted else { return }
+        if touch == .doubleTap { rescuePause = command == .pause ? Date() : .distantPast }
+        let names: [PlaybackCommand: String] = [.pause: "pause", .play: "lecture", .next: "piste suivante", .previous: "piste précédente"]
+        lastRescue = "Dernier geste rattrapé à \(Date().formatted(date: .omitted, time: .standard)) : \(names[command]!)"
+        try? await Task.sleep(for: .seconds(0.7)) // le temps que le lecteur change d'état ou de morceau
+        await refreshMacPlayback()
+    }
+
     // MARK: Lectures
 
     func refreshAll(userInitiated: Bool = true) {
@@ -227,6 +288,7 @@ final class HeadsetModel: NSObject {
 
     /// Rend le casque avant de quitter, sinon il garde le canal occupé.
     func shutDown() async {
+        systemLog.stop()
         await client.release()
         if controls != nil { save(ControlSnapshot()) }
     }
@@ -369,6 +431,10 @@ final class HeadsetModel: NSObject {
 
     private func serveControls() {
         controls = ControlSnapshot.load()
+        systemLog.onControlShown = { [weak self] kind in
+            guard let self, self.staleControls.remove(kind) != nil else { return }
+            self.redraw(kind)
+        }
         DistributedNotificationCenter.default().addObserver(forName: ControlOrder.notification, object: nil, queue: .main) { [weak self] notification in
             guard let (order, id) = ControlOrder.parse(notification) else { return }
             MainActor.assumeIsolated { self?.obey(order, id) }
@@ -379,6 +445,7 @@ final class HeadsetModel: NSObject {
         Task {
             // Sans casque, le bouton affiche « Non connecté » : on ne va pas le réveiller pour autant.
             if isConnected {
+                busyControl = order == .nextNoise ? .noise : .speakToChat
                 switch order {
                 case .nextNoise:
                     let next: [NoiseMode: NoiseMode] = [.cancelling: .ambient, .ambient: .off, .off: .cancelling]
@@ -388,6 +455,7 @@ final class HeadsetModel: NSObject {
                     await perform(userInitiated: true, repeatable: true, { $0.settings.speakToChat = on }) { try $0.setSpeakToChat(on) }
                 }
             }
+            busyControl = nil
             guard var snapshot = controls else { return }
             snapshot.handled = id
             save(snapshot)
@@ -395,6 +463,9 @@ final class HeadsetModel: NSObject {
     }
 
     /// Écrit l'état pour les boutons s'il a changé, et demande à macOS de les redessiner.
+    ///
+    /// macOS ignore la demande si le Centre de contrôle est fermé, et ne relit rien à l'ouverture : on la refait donc
+    /// quand le bouton apparaît. Panneau ouvert, il redessine tout de suite, puis au plus une fois toutes les 5 s.
     private func publishControls() {
         guard let old = controls else { return }
         let new = ControlSnapshot(pid: getpid(), isConnected: isConnected, battery: state.battery?.level, noise: state.noise?.mode.rawValue,
@@ -406,7 +477,6 @@ final class HeadsetModel: NSObject {
         let old = controls
         controls = snapshot
         snapshot.save()
-        guard #available(macOS 26.0, *) else { return }
         for kind in ControlKind.allCases {
             let changed: Bool
             switch kind {
@@ -415,9 +485,14 @@ final class HeadsetModel: NSObject {
             case .battery: changed = old?.battery != snapshot.battery
             }
             if changed || old?.isConnected != snapshot.isConnected || old?.pid != snapshot.pid {
-                ControlCenter.shared.reloadControls(ofKind: kind.rawValue)
+                staleControls.insert(kind)
+                if kind != busyControl { redraw(kind) }
             }
         }
+    }
+
+    private func redraw(_ kind: ControlKind) {
+        if #available(macOS 26.0, *) { ControlCenter.shared.reloadControls(ofKind: kind.rawValue) }
     }
 
     // MARK: Mac

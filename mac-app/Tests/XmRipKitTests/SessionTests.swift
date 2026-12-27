@@ -236,6 +236,25 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(seen, [.doublePress, .triplePress], "répétition et gestes sans action ignorés")
     }
 
+    /// Trames relevées sur le vrai casque : l'action, puis le geste.
+    func testTouchGestures() throws {
+        let fake = FakeHeadset()
+        let session = try open(fake)
+        var seen: [TouchGesture] = []
+        session.onTouch = { seen.append($0) }
+        session.onGesture = { _ in XCTFail("un geste tactile n'est pas un appui du bouton") }
+        func send(_ action: String, _ key: String) {
+            fake.notify([0xC9, 0x01, 0x00, UInt8(action.utf8.count)] + Array(action.utf8) + [0])
+            fake.notify([0xC9, 0x01, UInt8(key.utf8.count)] + Array(key.utf8) + [0, 0])
+        }
+        send("opPlay", "keyRDoubleTap")
+        send("opPause", "keyRDoubleTap")
+        send("opNext", "keyRRightFlick")
+        send("opPrev", "keyRLeftFlick")
+        try session.drain()
+        XCTAssertEqual(seen, [.doubleTap, .doubleTap, .forward, .back], "deux doubles appuis de suite comptent deux fois")
+    }
+
     func testPowerOffClosesTheLink() throws {
         let session = try open(FakeHeadset())
         try session.powerOff()

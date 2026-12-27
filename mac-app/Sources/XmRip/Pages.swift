@@ -273,8 +273,16 @@ struct ControlsPage: View {
     @State private var confirmsPowerOff = false
 
     var body: some View {
+        @Bindable var model = model
         let settings = model.state.settings
         Form {
+            Section("Zone tactile") {
+                Toggle(isOn: $model.rescuesTouch) {
+                    Text("Rattraper les gestes")
+                    Text("Le casque cesse parfois de transmettre ses gestes au Mac. XmRip fait alors la pause ou change de piste à sa place, tant que l'app tourne, même sans fenêtre.")
+                }
+                if let last = model.lastRescue { Text(last).font(.caption).foregroundStyle(.secondary) }
+            }
             Section("Conversation et port") {
                 SettingToggle("Speak-to-Chat", "La musique se met en pause quand tu parles", settings.speakToChat) {
                     model.set(\.speakToChat, $0) { try $0.setSpeakToChat($1) }
