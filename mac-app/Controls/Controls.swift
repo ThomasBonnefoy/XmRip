@@ -65,6 +65,7 @@ struct SpeakToChatControl: ControlWidget {
     }
 }
 
+/// Icône toujours blanche : macOS n'accepte une couleur que sur un interrupteur allumé, dont toute la case devient blanche.
 struct BatteryControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: ControlKind.battery.rawValue, provider: SnapshotProvider()) { snapshot in

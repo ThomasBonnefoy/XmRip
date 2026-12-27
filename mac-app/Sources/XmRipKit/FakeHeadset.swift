@@ -72,6 +72,9 @@ public final class FakeHeadset: MdrTransport {
         push(table, ownSeq, payload)
     }
 
+    /// Change la batterie sans l'annoncer : il faut la relire pour le savoir.
+    func setBattery(_ level: UInt8) { values[[Mdr.typeTable1, 0x22, 0x00]] = [level, 0] }
+
     /// Octets bruts vers la session, pour simuler un renvoi ou une trame abîmée.
     func inject(_ bytes: [UInt8]) { inbox.push(bytes) }
 

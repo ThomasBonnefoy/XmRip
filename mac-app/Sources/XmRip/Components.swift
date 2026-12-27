@@ -34,7 +34,7 @@ extension Battery {
         }
     }
 
-    var isLow: Bool { level <= 15 && charging == .no }
+    var isLow: Bool { level <= 20 && charging == .no }
 
     var caption: String {
         switch charging {
@@ -75,6 +75,7 @@ struct BatteryLabel: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: battery.symbol).accessibilityHidden(true)
+                .foregroundStyle(battery.isLow ? AnyShapeStyle(.red) : AnyShapeStyle(.tint))
             Text(showsCaption ? "\(battery.level) %, \(battery.caption.lowercased())" : "\(battery.level) %").monospacedDigit()
         }
         .foregroundStyle(battery.isLow ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))

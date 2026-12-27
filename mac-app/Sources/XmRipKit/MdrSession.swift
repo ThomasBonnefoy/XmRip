@@ -15,6 +15,8 @@ public final class MdrSession {
 
     /// Geste annoncé par le casque, une fois `enableGestures` appelé.
     var onGesture: ((HeadsetGesture) -> Void)?
+    /// Geste de la zone tactile, que le casque envoie aussi au Mac de son côté.
+    var onTouch: ((TouchGesture) -> Void)?
     private var lastGesture: (HeadsetGesture, TimeInterval)?
 
     /// Trames échangées, pour déboguer (`--listen`). À poser avant d'ouvrir la moindre session.
@@ -495,9 +497,10 @@ public final class MdrSession {
         state.playback = playback
     }
 
-    /// Le casque envoie parfois deux fois le même geste : à moins de 1,8 s d'écart, il compte une fois.
+    /// Le casque envoie parfois deux fois le même appui du bouton : à moins de 1,8 s d'écart, il compte une fois.
     private func observeGesture(_ p: [UInt8]) {
         let text = String(decoding: p[2...].filter { (32...126).contains($0) }, as: UTF8.self)
+        if let touch = TouchGesture(rawValue: text) { onTouch?(touch) }
         guard let gesture = HeadsetGesture(rawValue: text) else { return }
         if let (last, at) = lastGesture, last == gesture, Self.now - at < 1.8 { return }
         lastGesture = (gesture, Self.now)
